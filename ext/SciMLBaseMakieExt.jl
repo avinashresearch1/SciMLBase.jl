@@ -117,7 +117,7 @@ function Makie.convert_arguments(
     # Separate continuous and discrete variables
     disc_vars = Tuple[]
     cont_vars = Tuple[]
-    use_saved_phase = PT <: Makie.Scatter && plotat === nothing &&
+    use_saved_phase = plotat === nothing &&
         (denseplot === false || denseplot isa Makie.Automatic) && plotdensity isa Makie.Automatic
     for var in vars
         if length(var) == 3
@@ -239,7 +239,7 @@ function Makie.convert_arguments(
         tstart, tend = _tspan_indices(ts, (start, stop), backwards)
         indices = tstart:tend
         saved_times = ts[indices]
-        draw_line = PT <: Union{Makie.Lines, Makie.ScatterLines}
+        draw_line = xvar === nothing && PT <: Union{Makie.Lines, Makie.ScatterLines}
         !draw_line && isempty(saved_times) && continue
         values_at = getp(sol, yvar)
         saved_values = values_at(sol, indices)
@@ -253,6 +253,10 @@ function Makie.convert_arguments(
         saved_points = map(point_type, saved_coordinates)
 
         label = string(hasname(yvar) ? getname(yvar) : yvar)
+        if xvar !== nothing
+            push!(makie_plotspecs, PlotSpec(plot_type_sym, saved_points; label))
+            continue
+        end
 
         line_spec = if draw_line
             # For lines/scatterlines, build step-function coordinates

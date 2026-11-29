@@ -1,5 +1,5 @@
 using Makie: Makie
-using SciMLBase: SciMLBase, DiffEqArray, ODEFunction, ODEProblem
+using SciMLBase: SciMLBase, DiffEqArray, ODEFunction, ODEProblem, RODEFunction, RODEProblem
 using SymbolicIndexingInterface: SymbolicIndexingInterface, ParameterTimeseriesCollection,
     ParameterTimeseriesIndex, SymbolCache
 using Test: @test, @testset
@@ -87,13 +87,20 @@ end
         @test only(specs[3].args) == save_points[1:2]
     end
 
-    @testset "Same-clock phase scatter uses discrete saves" begin
+    @testset "Same-clock phase plots use discrete saves" begin
         sparse = make_solution(times[[1, 3]], times, samples)
         points = Makie.Point2f.([(2, 20), (5, 60), (7, 70)])
         specs = Makie.convert_arguments(Makie.Scatter, sparse; idxs = (:q, :r))
         @test only(only(specs).args) == points
         specs = Makie.convert_arguments(Makie.Scatter, sparse; idxs = (:q, :r), plotat = [1.0, 16.0])
         @test only(only(specs).args) == points[[1, 3]]
+        specs = Makie.convert_arguments(Makie.Lines, sparse; idxs = (:q, :r))
+        @test only(only(specs).args) == points
+        fig = Makie.Figure()
+        phase = Makie.scatterlines!(Makie.Axis(fig[1, 1]), sparse; idxs = (:q, :r))
+        series = only(phase.plots)
+        @test series isa Makie.ScatterLines
+        @test series[1][] == points
     end
 
     @testset "Discrete transforms preserve 3D coordinates" begin
@@ -153,6 +160,20 @@ end
         specs = Makie.convert_arguments(Makie.Lines, backwards; idxs = (0, :q, :x), denseplot = true, plotdensity = 3)
         @test only(only(specs).args) == expected
     end
+
+    @testset "Backward RODE discrete interpolation" begin
+        for (sample_times, values, expected) in (
+                ([16.0], samples[3:3], 7.0),
+                ([16.0, 16.0], samples[1:2], 5.0),
+            )
+            sys = MakieDiscreteFixture(symbols, DiffEqArray(values, sample_times))
+            f = RODEFunction((u, p, t, W) -> [1.0]; sys)
+            prob = RODEProblem(f, [18.0], (16.0, 1.0), [2.0, 20.0])
+            backward_rode = SciMLBase.build_solution(prob, nothing, [16.0, 1.0], [[18.0], [3.0]])
+            @test backward_rode(8.5; idxs = :q) == expected
+            @test backward_rode([8.5]; idxs = :q).u == [expected]
+        end
+    end
 end
 
 @testset "Makie analytic scatter renders in 2D and 3D" begin
@@ -165,6 +186,7 @@ end
     @testset "2D" begin
         plot = Makie.scatter!(Makie.Axis(fig[1, 1]), sol; idxs = 2, plot_analytic = true)
         @test length(plot.plots) == 2
+        @test all(series -> series isa Makie.Scatter, plot.plots)
         @test plot.plots[1][1][] == Makie.Point2f.([(1, 4), (4, -2), (16, -26)])
         @test plot.plots[2][1][] == Makie.Point2f.([(1, 3), (4, -3), (16, -27)])
     end
@@ -173,6 +195,7 @@ end
         scene = Makie.LScene(fig[1, 2]; show_axis = false)
         plot = Makie.scatter!(scene, sol; idxs = (0, 1, 2), plot_analytic = true)
         @test length(plot.plots) == 2
+        @test all(series -> series isa Makie.Scatter, plot.plots)
         @test plot.plots[1][1][] == Makie.Point3f.([(1, 3, 4), (4, 6, -2), (16, 18, -26)])
         @test plot.plots[2][1][] == Makie.Point3f.([(1, 3, 3), (4, 6, -3), (16, 18, -27)])
     end
