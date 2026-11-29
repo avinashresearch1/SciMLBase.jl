@@ -24,9 +24,9 @@ end
     times = [1.0, 4.0, 16.0]
     samples = [[2.0], [5.0], [7.0]]
     symbols = SymbolCache([:x], [:q], :t; timeseries_parameters = Dict(:q => ParameterTimeseriesIndex(1, 1)))
-    function make_solution(times, sample_times, samples)
+    function make_solution(times, sample_times, samples; span = (first(times), last(times)))
         sys = MakieDiscreteFixture(symbols, DiffEqArray(samples, sample_times))
-        prob = ODEProblem(ODEFunction((u, p, t) -> [1.0]; sys), [2.0 + first(times)], (first(times), last(times)), [2.0])
+        prob = ODEProblem(ODEFunction((u, p, t) -> [1.0]; sys), [2.0 + first(span)], span, [2.0])
         return SciMLBase.build_solution(prob, nothing, times, [[2.0 + t] for t in times])
     end
     sol = make_solution(times, times, samples)
@@ -52,9 +52,18 @@ end
         @test length(mixed.plots) == 3
         @test mixed.plots[2] isa Makie.Lines
         @test mixed.plots[3] isa Makie.Scatter
+        @test mixed.plots[1][1][] == Makie.Point2f.([(1, 3), (4, 6), (16, 18)])
         @test mixed.plots[2][1][] == step_points
         @test mixed.plots[3][1][] == save_points
         @test !isempty(CairoMakie.colorbuffer(fig))
+    end
+
+    @testset "Discrete transforms preserve 3D coordinates" begin
+        idxs = ((t, q) -> (t, q, 2q), 0, :q)
+        specs = Makie.convert_arguments(Makie.ScatterLines, sol; idxs)
+        @test length(specs) == 2
+        @test only(specs[1].args) == Makie.Point3f.([(1, 2, 4), (4, 5, 10), (16, 7, 14)])
+        @test only(specs[2].args) == Makie.Point3f.([(1, 2, 4), (4, 2, 4), (4, 5, 10), (16, 5, 10), (16, 7, 14)])
     end
 
     @testset "Discrete windows" begin
@@ -74,6 +83,10 @@ end
         specs = Makie.convert_arguments(Makie.Lines, one_save; idxs = :q, tspan = (5.0, 6.0))
         @test only(only(specs).args) == Makie.Point2f.([(5, 2), (6, 2)])
         @test isempty(Makie.convert_arguments(Makie.Scatter, one_save; idxs = :q, tspan = (5.0, 6.0)))
+        for tspan in (nothing, (1.0, 16.0))
+            specs = Makie.convert_arguments(Makie.Lines, one_save; idxs = :q, tspan, scatter_discretes = false)
+            @test only(only(specs).args) == Makie.Point2f.([(1, 2), (16, 2)])
+        end
 
         backwards = make_solution(reverse(times), reverse(times), reverse(samples))
         specs = Makie.convert_arguments(Makie.Lines, backwards; idxs = :q, tspan = (3.0, 5.0))
@@ -83,11 +96,23 @@ end
         tied_saves = make_solution(reverse(times), [16.0, 16.0], samples[1:2])
         specs = Makie.convert_arguments(Makie.Lines, tied_saves; idxs = :q, tspan = (5.0, 6.0))
         @test only(only(specs).args) == Makie.Point2f.([(6, 5), (5, 5)])
+        @test tied_saves(8.5; idxs = :q) == 5.0
+
+        final_state = make_solution([1.0], [16.0], samples[3:3]; span = (16.0, 1.0))
+        specs = Makie.convert_arguments(Makie.Lines, final_state; idxs = :q, tspan = (5.0, 6.0))
+        @test only(only(specs).args) == Makie.Point2f.([(6, 7), (5, 7)])
     end
 
     @testset "Phase selections use the shared sampler" begin
         expected = Makie.Point3f.([(1, 2, 3), (8.5, 5, 10.5), (16, 7, 18)])
         specs = Makie.convert_arguments(Makie.Lines, sol; idxs = (0, :q, :x), denseplot = true, plotdensity = 3)
+        @test only(only(specs).args) == expected
+
+        backwards = make_solution(reverse(times), reverse(times), reverse(samples))
+        @test backwards(8.5; idxs = :q) == 7.0
+        @test backwards(8.5; idxs = [:q, :x]) == [7.0, 10.5]
+        expected = Makie.Point3f.([(16, 7, 18), (8.5, 7, 10.5), (1, 2, 3)])
+        specs = Makie.convert_arguments(Makie.Lines, backwards; idxs = (0, :q, :x), denseplot = true, plotdensity = 3)
         @test only(only(specs).args) == expected
     end
 end

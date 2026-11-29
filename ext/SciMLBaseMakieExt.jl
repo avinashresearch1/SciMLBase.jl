@@ -208,57 +208,60 @@ function Makie.convert_arguments(
         ts = current_time(partition)
         isempty(ts) && continue
 
-        start, stop = first(ts), last(ts)
+        start, last_save = first(ts), last(ts)
+        backwards = if start == last_save
+            last(sol.prob.tspan) < first(sol.prob.tspan)
+        else
+            last_save < start
+        end
+        stop = backwards ? min(last_save, last(sol.t)) : max(last_save, last(sol.t))
         tstart, tend = firstindex(ts), lastindex(ts)
         if tspan !== nothing
             lo, hi = minmax(first(tspan), last(tspan))
-            backwards = start == stop ? last(sol.t) < first(sol.t) : stop < start
             if backwards
-                start, stop = min(hi, start), max(lo, min(stop, last(sol.t)))
+                start, stop = min(hi, start), max(lo, stop)
                 start < stop && continue
             else
-                start, stop = max(lo, start), min(hi, max(stop, last(sol.t)))
+                start, stop = max(lo, start), min(hi, stop)
                 start > stop && continue
             end
             tstart, tend = _tspan_indices(ts, (start, stop), backwards)
         end
         indices = tstart:tend
         saved_times = ts[indices]
+        draw_line = PT <: Union{Makie.Lines, Makie.ScatterLines}
+        !draw_line && isempty(saved_times) && continue
         values_at = getp(sol, yvar)
         saved_values = values_at(sol, indices)
-        function plot_point(t, value)
-            coordinates = func(t, value)
-            return Point2f(coordinates[1], coordinates[2])
-        end
-        saved_points = map(plot_point, saved_times, saved_values)
+        saved_coordinates = map(func, saved_times, saved_values)
+        # The previous save determines the held value at a clipped boundary.
+        start_is_held = draw_line && (isempty(saved_times) || start != first(saved_times))
+        value = start_is_held ? values_at(sol, tstart - 1) : first(saved_values)
+        initial_coordinates = start_is_held ? func(start, value) : first(saved_coordinates)
+        point_type = length(initial_coordinates) == 3 ? Point3f : Point2f
+        saved_points = map(point_type, saved_coordinates)
 
         label = string(hasname(yvar) ? getname(yvar) : yvar)
 
-        line_spec = if PT <: Union{Makie.Lines, Makie.ScatterLines}
+        line_spec = if draw_line
             # For lines/scatterlines, build step-function coordinates
-            step_points = Point2f[]
-            if isempty(saved_times) || start != first(saved_times)
-                # The previous save determines the held value at a clipped boundary.
-                value = values_at(sol, tstart - 1)
-                push!(step_points, plot_point(start, value))
-            else
-                value = first(saved_values)
-            end
+            step_points = point_type[]
+            start_is_held && push!(step_points, point_type(initial_coordinates))
             for (t, next_value, point) in zip(saved_times, saved_values, saved_points)
-                isempty(step_points) || push!(step_points, plot_point(t, value))
+                isempty(step_points) || push!(step_points, point_type(func(t, value)))
                 push!(step_points, point)
                 value = next_value
             end
             last_step_time = isempty(saved_times) ? start : last(saved_times)
             if last_step_time != stop
-                push!(step_points, plot_point(stop, value))
+                push!(step_points, point_type(func(stop, value)))
             end
             S.Lines(step_points; label, linestyle = :dash)
         end
 
         # If scatter, don't plot lines.  If lines, don't plot scatter unless asked for.  If scatterlines, plot both.
         if PT <: Makie.Scatter
-            isempty(saved_points) || push!(makie_plotspecs, S.Scatter(saved_points; label))
+            push!(makie_plotspecs, S.Scatter(saved_points; label))
         elseif PT <: Makie.Lines
             push!(makie_plotspecs, line_spec)
             if scatter_discretes && !isempty(saved_points)
@@ -267,7 +270,7 @@ function Makie.convert_arguments(
         elseif PT <: Makie.ScatterLines
             isempty(saved_points) || push!(makie_plotspecs, S.Scatter(saved_points; label))
             push!(makie_plotspecs, line_spec)
-        elseif !isempty(saved_points)
+        else
             push!(makie_plotspecs, Makie.PlotSpec(plot_type_sym, saved_points; label))
         end
 
