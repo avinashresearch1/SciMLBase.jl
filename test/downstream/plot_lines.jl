@@ -204,3 +204,5 @@ end
     @test batched[2, :] ≈ [symbolic_interpolation(integ, tt, ws) for tt in (mid, integ.t)]
     @test_throws ErrorException symbolic_interpolation(integ, mid, ws, Val{1})
 end
+
+include("makie_discretes.jl")

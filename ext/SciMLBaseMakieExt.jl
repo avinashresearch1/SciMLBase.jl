@@ -1,9 +1,8 @@
 module SciMLBaseMakieExt
 
 using SciMLBase: SciMLBase
-using SymbolicIndexingInterface: SymbolicIndexingInterface, ContinuousTimeseries, NotSymbolic,
-    current_time, get_all_timeseries_indexes, getname, getp, hasname,
-    independent_variable_symbols, symbolic_type, variable_symbols
+using SymbolicIndexingInterface: SymbolicIndexingInterface, ContinuousTimeseries,
+    current_time, get_all_timeseries_indexes, getname, getp, hasname, variable_symbols
 using RecursiveArrayTools: VectorOfArray, vecarr_to_vectors
 using GeometryBasics: Point2f, Point3f
 using Makie: Makie, Lines, Plot, PlotSpec
@@ -119,15 +118,15 @@ function Makie.convert_arguments(
     disc_vars = Tuple[]
     cont_vars = Tuple[]
     for var in vars
-        tsidxs = union(
-            var[2] === 0 ? () : get_all_timeseries_indexes(sol, var[2]),
-            get_all_timeseries_indexes(sol, var[3])
-        )
-        if ContinuousTimeseries() in tsidxs || isempty(tsidxs)
-            push!(cont_vars, var)
-        else
-            push!(disc_vars, (var..., only(tsidxs)))
+        xvar = var[2]
+        if length(var) == 3 && ((xvar isa Integer && iszero(xvar)) || isequal(xvar, SciMLBase.getindepsym_defaultt(sol)))
+            tsidxs = get_all_timeseries_indexes(sol, var[3])
+            if length(tsidxs) == 1 && !(ContinuousTimeseries() in tsidxs)
+                push!(disc_vars, (var..., only(tsidxs)))
+                continue
+            end
         end
+        push!(cont_vars, var)
     end
     idxs = identity.(cont_vars)
     vars = identity.(cont_vars)
@@ -204,52 +203,71 @@ function Makie.convert_arguments(
     end
 
     # Plot discrete variables as step functions
-    for (func, xvar, yvar, tsidx) in disc_vars
+    for (func, _, yvar, tsidx) in disc_vars
         partition = sol.discretes[tsidx]
         ts = current_time(partition)
-        if tspan !== nothing
-            tstart, tend = _tspan_indices(ts, tspan)
-            if tstart > tend
-                continue
-            end
-        else
-            tstart = firstindex(ts)
-            tend = lastindex(ts)
-        end
-        ts = ts[tstart:tend]
+        isempty(ts) && continue
 
-        if symbolic_type(xvar) == NotSymbolic() && xvar == 0
-            xvar = only(independent_variable_symbols(sol))
+        start, stop = first(ts), last(ts)
+        if tspan !== nothing
+            lo, hi = minmax(first(tspan), last(tspan))
+            backwards = length(ts) > 1 ? last(ts) < first(ts) : last(sol.t) < first(sol.t)
+            if backwards
+                start, stop = min(hi, start), max(lo, min(stop, last(sol.t)))
+                start < stop && continue
+            else
+                start, stop = max(lo, start), min(hi, max(stop, last(sol.t)))
+                start > stop && continue
+            end
         end
-        xvals = sol(ts; idxs = xvar).u
-        yvals = getp(sol, yvar)(sol, tstart:tend)
-        tmpvals = map(func, xvals, yvals)
-        xvals = getindex.(tmpvals, 1)
-        yvals = getindex.(tmpvals, 2)
+        tstart, tend = _tspan_indices(ts, (start, stop))
+        indices = tstart:tend
+        saved_times = ts[indices]
+        values_at = getp(sol, yvar)
+        saved_values = values_at(sol, indices)
+        function plot_point(t, value)
+            coordinates = func(t, value)
+            return Point2f(coordinates[1], coordinates[2])
+        end
+        saved_points = map(plot_point, saved_times, saved_values)
 
         label = string(hasname(yvar) ? getname(yvar) : yvar)
 
-        scatter_spec = Makie.SpecApi.Scatter(Point2f.(xvals, yvals); label)
-
-        # For lines/scatterlines, build step-function coordinates
-        step_x = vec([xvals[1:(end - 1)]'; xvals[2:end]'])
-        step_y = repeat(yvals[1:(end - 1)], inner = 2)
-
-        line_spec = Makie.SpecApi.Lines(Point2f.(step_x, step_y); label, linestyle = :dash)
+        line_spec = if PT <: Union{Makie.Lines, Makie.ScatterLines}
+            # For lines/scatterlines, build step-function coordinates
+            step_points = Point2f[]
+            if isempty(saved_times) || start != first(saved_times)
+                # The previous save determines the held value at a clipped boundary.
+                value = values_at(sol, tstart - 1)
+                push!(step_points, plot_point(start, value))
+            else
+                value = first(saved_values)
+            end
+            for (t, next_value, point) in zip(saved_times, saved_values, saved_points)
+                isempty(step_points) || push!(step_points, plot_point(t, value))
+                push!(step_points, point)
+                value = next_value
+            end
+            last_step_time = isempty(saved_times) ? start : last(saved_times)
+            if last_step_time != stop
+                push!(step_points, plot_point(stop, value))
+            end
+            S.Lines(step_points; label, linestyle = :dash)
+        end
 
         # If scatter, don't plot lines.  If lines, don't plot scatter unless asked for.  If scatterlines, plot both.
         if PT <: Makie.Scatter
-            push!(makie_plotspecs, scatter_spec)
+            isempty(saved_points) || push!(makie_plotspecs, S.Scatter(saved_points; label))
         elseif PT <: Makie.Lines
             push!(makie_plotspecs, line_spec)
-            if scatter_discretes
-                push!(makie_plotspecs, scatter_spec)
+            if scatter_discretes && !isempty(saved_points)
+                push!(makie_plotspecs, S.Scatter(saved_points; label))
             end
         elseif PT <: Makie.ScatterLines
-            push!(makie_plotspecs, scatter_spec)
+            isempty(saved_points) || push!(makie_plotspecs, S.Scatter(saved_points; label))
             push!(makie_plotspecs, line_spec)
-        else
-            push!(makie_plotspecs, Makie.PlotSpec(plot_type_sym, Point2f.(xvals, yvals); label))
+        elseif !isempty(saved_points)
+            push!(makie_plotspecs, Makie.PlotSpec(plot_type_sym, saved_points; label))
         end
 
     end
