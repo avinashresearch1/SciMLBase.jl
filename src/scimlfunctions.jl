@@ -3363,6 +3363,11 @@ function ODEFunction{iip}(f::NonlinearFunction) where {iip}
     else
         _vjp = nothing
     end
+    if f.paramjac !== nothing
+        _paramjac = iip ? (J, u, p, t) -> f.paramjac(J, u, p) : (u, p, t) -> f.paramjac(u, p)
+    else
+        _paramjac = nothing
+    end
 
     return ODEFunction{iip, specialization(f)}(
         _f;
@@ -3373,7 +3378,7 @@ function ODEFunction{iip}(f::NonlinearFunction) where {iip}
         vjp = _vjp,
         f.jac_prototype,
         f.sparsity,
-        f.paramjac,
+        paramjac = _paramjac,
         f.sys,
         f.observed,
         f.colorvec,
@@ -3416,6 +3421,11 @@ function NonlinearFunction{iip}(f::ODEFunction) where {iip}
     else
         _vjp = nothing
     end
+    if f.paramjac !== nothing
+        _paramjac = iip ? (J, u, p) -> f.paramjac(J, u, p, Inf) : (u, p) -> f.paramjac(u, p, Inf)
+    else
+        _paramjac = nothing
+    end
 
     return NonlinearFunction{iip, specialization(f)}(
         _f;
@@ -3425,7 +3435,7 @@ function NonlinearFunction{iip}(f::ODEFunction) where {iip}
         vjp = _vjp,
         f.jac_prototype,
         f.sparsity,
-        f.paramjac,
+        paramjac = _paramjac,
         f.sys,
         f.observed,
         f.colorvec,
