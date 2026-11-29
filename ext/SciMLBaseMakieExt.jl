@@ -117,20 +117,16 @@ function Makie.convert_arguments(
     # Separate continuous and discrete variables
     disc_vars = Tuple[]
     cont_vars = Tuple[]
-    use_saved_phase = plotat === nothing &&
-        (denseplot === false || denseplot isa Makie.Automatic) && plotdensity isa Makie.Automatic
+    time_symbol = SciMLBase.getindepsym_defaultt(sol)
+    is_time(axis) = (axis isa Integer && iszero(axis)) || isequal(axis, time_symbol)
     for var in vars
-        if length(var) == 3
-            func, xvar, yvar = var
-            time_axis = (xvar isa Integer && iszero(xvar)) || isequal(xvar, SciMLBase.getindepsym_defaultt(sol))
-            if time_axis || use_saved_phase
-                tsidxs = get_all_timeseries_indexes(sol, yvar)
-                if length(tsidxs) == 1 && !(ContinuousTimeseries() in tsidxs) &&
-                        (time_axis || get_all_timeseries_indexes(sol, xvar) == tsidxs)
-                    push!(disc_vars, (func, time_axis ? nothing : xvar, yvar, only(tsidxs)))
-                    continue
-                end
-            end
+        axes = map(axis -> is_time(axis) ? nothing : axis, Base.tail(var))
+        parameters = filter(!isnothing, axes)
+        partitions = map(axis -> get_all_timeseries_indexes(sol, axis), parameters)
+        if !isempty(partitions) && length(first(partitions)) == 1 &&
+                !(ContinuousTimeseries() in first(partitions)) && allequal(partitions)
+            push!(disc_vars, (first(var), axes, only(first(partitions)), last(parameters)))
+            continue
         end
         push!(cont_vars, var)
     end
@@ -209,7 +205,7 @@ function Makie.convert_arguments(
     end
 
     # Plot discrete variables as step functions
-    for (func, xvar, yvar, tsidx) in disc_vars
+    for (func, axes, tsidx, label_var) in disc_vars
         partition = sol.discretes[tsidx]
         ts = current_time(partition)
         isempty(ts) && continue
@@ -237,23 +233,27 @@ function Makie.convert_arguments(
         end
         (backwards ? start < stop : start > stop) && continue
         tstart, tend = _tspan_indices(ts, (start, stop), backwards)
-        indices = tstart:tend
-        saved_times = ts[indices]
-        draw_line = xvar === nothing && PT <: Union{Makie.Lines, Makie.ScatterLines}
-        !draw_line && isempty(saved_times) && continue
-        values_at = getp(sol, yvar)
-        saved_values = values_at(sol, indices)
-        saved_x = xvar === nothing ? saved_times : getp(sol, xvar)(sol, indices)
-        saved_coordinates = map(func, saved_x, saved_values)
+        sample_times, indices = if plotat === nothing
+            ts[tstart:tend], tstart:tend
+        else
+            lo, hi = minmax(start, stop)
+            times = filter(t -> lo <= t <= hi, plotat)
+            times, map(t -> searchsortedlast(ts, t; rev = backwards), times)
+        end
+        draw_steps = plotat === nothing && length(axes) == 2 && isnothing(first(axes))
+        draw_line = draw_steps && PT <: Union{Makie.Lines, Makie.ScatterLines}
+        !draw_line && isempty(sample_times) && continue
+        samples = map(axis -> isnothing(axis) ? sample_times : getp(sol, axis)(sol, indices), axes)
+        sample_coordinates = map(func, samples...)
         # The previous save determines the held value at a clipped boundary.
-        start_is_held = draw_line && (isempty(saved_times) || start != first(saved_times))
-        value = start_is_held ? values_at(sol, tstart - 1) : first(saved_values)
-        initial_coordinates = start_is_held ? func(start, value) : first(saved_coordinates)
+        start_is_held = draw_line && (isempty(sample_times) || start != first(sample_times))
+        value = start_is_held ? getp(sol, axes[2])(sol, tstart - 1) : nothing
+        initial_coordinates = start_is_held ? func(start, value) : first(sample_coordinates)
         point_type = length(initial_coordinates) == 3 ? Point3f : Point2f
-        saved_points = map(point_type, saved_coordinates)
+        saved_points = map(point_type, sample_coordinates)
 
-        label = string(hasname(yvar) ? getname(yvar) : yvar)
-        if xvar !== nothing
+        label = string(hasname(label_var) ? getname(label_var) : label_var)
+        if !draw_steps
             push!(makie_plotspecs, PlotSpec(plot_type_sym, saved_points; label))
             continue
         end
@@ -262,12 +262,12 @@ function Makie.convert_arguments(
             # For lines/scatterlines, build step-function coordinates
             step_points = point_type[]
             start_is_held && push!(step_points, point_type(initial_coordinates))
-            for (t, next_value, point) in zip(saved_times, saved_values, saved_points)
+            for (t, next_value, point) in zip(sample_times, samples[2], saved_points)
                 isempty(step_points) || push!(step_points, point_type(func(t, value)))
                 push!(step_points, point)
                 value = next_value
             end
-            last_step_time = isempty(saved_times) ? start : last(saved_times)
+            last_step_time = isempty(sample_times) ? start : last(sample_times)
             if last_step_time != stop
                 push!(step_points, point_type(func(stop, value)))
             end

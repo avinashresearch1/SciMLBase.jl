@@ -92,6 +92,8 @@ end
         points = Makie.Point2f.([(2, 20), (5, 60), (7, 70)])
         specs = Makie.convert_arguments(Makie.Scatter, sparse; idxs = (:q, :r))
         @test only(only(specs).args) == points
+        specs = Makie.convert_arguments(Makie.Scatter, sparse; idxs = (:q, :r), denseplot = false, plotdensity = 3)
+        @test only(only(specs).args) == points
         specs = Makie.convert_arguments(Makie.Scatter, sparse; idxs = (:q, :r), plotat = [1.0, 16.0])
         @test only(only(specs).args) == points[[1, 3]]
         specs = Makie.convert_arguments(Makie.Lines, sparse; idxs = (:q, :r))
@@ -101,6 +103,19 @@ end
         series = only(phase.plots)
         @test series isa Makie.ScatterLines
         @test series[1][] == points
+
+        no_state = make_solution(Float64[], times, samples; span = (1.0, 16.0))
+        points3d = Makie.Point3f.([(1, 2, 20), (4, 5, 60), (16, 7, 70)])
+        for discrete_sol in (sparse, no_state)
+            @test begin
+                specs = Makie.convert_arguments(Makie.Scatter, discrete_sol; idxs = (0, :q, :r))
+                only(only(specs).args) == points3d
+            end
+            @test begin
+                specs = Makie.convert_arguments(Makie.Scatter, discrete_sol; idxs = (:q, :r), plotat = [5.0])
+                only(only(specs).args) == [Makie.Point2f(5, 60)]
+            end
+        end
     end
 
     @testset "Discrete transforms preserve 3D coordinates" begin
