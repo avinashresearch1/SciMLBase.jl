@@ -8,23 +8,29 @@ end
 
 SciMLBase.solution_new_retcode(::DummySolution, code) = DummySolution(code)
 
-mutable struct DummyIntegrator{Alg, IIP, U, T} <: SciMLBase.DEIntegrator{Alg, IIP, U, T}
+mutable struct DummyIntegrator{Alg, IIP, U, T, Opts} <: SciMLBase.DEIntegrator{Alg, IIP, U, T}
     uprev::U
     tprev::T
     u::U
     t::T
     dt::T
     tdir::Any
-    tstops::Any
+    opts::Opts
+    iter::Int
+    p::Nothing
     sol::DummySolution
     discontinuity::Bool
-    check_code::SciMLBase.ReturnCode.T
+    step_failed::Bool
     postamble_calls::Int
 
     function DummyIntegrator()
-        return new{Bool, Bool, Vector{Float64}, Float64}(
-            [0.0], 0, [0.0], 0, 1, 1, [],
-            DummySolution(ReturnCode.Default), false, ReturnCode.Success, 0
+        opts = (;
+            maxiters = 10, force_dtmin = false, adaptive = true, dtmin = 0.5,
+            tstops = Float64[], unstable_check = Returns(false),
+        )
+        return new{Bool, Bool, Vector{Float64}, Float64, typeof(opts)}(
+            [0.0], 0, [0.0], 0, 1, 1, opts, 0, nothing,
+            DummySolution(ReturnCode.Default), false, false, 0
         )
     end
 end
@@ -32,13 +38,14 @@ end
 function SciMLBase.add_tstop!(integrator::DummyIntegrator, t)
     integrator.tdir * (t - integrator.t) < 0 &&
         error("Tried to add a tstop that is behind the current time. This is strictly forbidden")
-    return push!(integrator.tstops, t)
+    return push!(integrator.opts.tstops, t)
 end
 
 function SciMLBase.step!(integrator::DummyIntegrator)
     t_next = integrator.t + integrator.dt
-    if !isempty(integrator.tstops) && integrator.tstops[1] < t_next
-        t_next = integrator.tstops[1]
+    tstops = integrator.opts.tstops
+    if !isempty(tstops) && first(tstops) < t_next
+        t_next = first(tstops)
     end
     integrator.uprev .= integrator.u
     integrator.u[1] += 2 * (t_next - integrator.t)
@@ -71,7 +78,7 @@ function SciMLBase.derivative_discontinuity!(integrator::DummyIntegrator, discon
     return nothing
 end
 
-SciMLBase.check_error(integrator::DummyIntegrator) = integrator.check_code
+SciMLBase.last_step_failed(integrator::DummyIntegrator) = integrator.step_failed
 function SciMLBase.postamble!(integrator::DummyIntegrator)
     integrator.postamble_calls += 1
     return nothing
@@ -90,17 +97,53 @@ integrator.discontinuity = false
 SymbolicIndexingInterface.finalize_parameters_hook!(integrator, :p)
 @test integrator.discontinuity
 
-@test integrator.sol.retcode == ReturnCode.Default
-@test check_error(integrator) == ReturnCode.Success
-@test integrator.sol.retcode == ReturnCode.Default
-@test SciMLBase.check_error!(integrator) == ReturnCode.Success
-@test integrator.sol.retcode == ReturnCode.Success
+@testset "Integrator error checks" begin
+    @testset "Success updates the return code without finalizing" begin
+        integrator = DummyIntegrator()
+        @test integrator.sol.retcode == ReturnCode.Default
+        @test check_error(integrator) == ReturnCode.Success
+        @test integrator.sol.retcode == ReturnCode.Default
+        @test SciMLBase.check_error!(integrator) == ReturnCode.Success
+        @test integrator.sol.retcode == ReturnCode.Success
+        @test integrator.postamble_calls == 0
+    end
 
-integrator.check_code = ReturnCode.ConvergenceFailure
-@test SciMLBase.check_error!(integrator) == ReturnCode.ConvergenceFailure
-@test integrator.postamble_calls == 1
+    @testset "Iteration limit" begin
+        integrator = DummyIntegrator()
+        integrator.iter = integrator.opts.maxiters + 1
+        @test check_error(integrator) == ReturnCode.MaxIters
+        @test integrator.sol.retcode == ReturnCode.Default
 
-let
-    integrator = DummyIntegrator()
-    @test 0 == @allocated SciMLBase.check_error!(integrator)
+        integrator.sol = DummySolution(ReturnCode.MaxIters)
+        integrator.dt = NaN
+        @test check_error(integrator) == ReturnCode.MaxIters
+        @test integrator.sol.retcode == ReturnCode.MaxIters
+    end
+
+    @testset "NaN step size" begin
+        integrator = DummyIntegrator()
+        integrator.dt = NaN
+        @test check_error(integrator) == ReturnCode.DtNaN
+        @test integrator.sol.retcode == ReturnCode.Default
+    end
+
+    @testset "Accepted minimum-size step to a stop" begin
+        integrator = DummyIntegrator()
+        integrator.dt = integrator.opts.dtmin
+        SciMLBase.add_tstop!(integrator, integrator.t + integrator.dt)
+        @test check_error(integrator) == ReturnCode.Success
+    end
+
+    @testset "Failed step updates the return code and finalizes once" begin
+        integrator = DummyIntegrator()
+        integrator.step_failed = true
+        @test SciMLBase.check_error!(integrator) == ReturnCode.ConvergenceFailure
+        @test integrator.sol.retcode == ReturnCode.ConvergenceFailure
+        @test integrator.postamble_calls == 1
+    end
+
+    let
+        integrator = DummyIntegrator()
+        @test 0 == @allocated SciMLBase.check_error!(integrator)
+    end
 end
