@@ -1,9 +1,12 @@
-using CairoMakie: CairoMakie
 using Makie: Makie
 using SciMLBase: SciMLBase, DiffEqArray, ODEFunction, ODEProblem
 using SymbolicIndexingInterface: SymbolicIndexingInterface, ParameterTimeseriesCollection,
     ParameterTimeseriesIndex, SymbolCache
 using Test: @test, @testset
+
+if Base.find_package("CairoMakie") !== nothing
+    import CairoMakie
+end
 
 struct MakieDiscreteFixture{S, D}
     symbols::S
@@ -22,15 +25,19 @@ end
 
 @testset "Makie discrete timeseries" begin
     times = [1.0, 4.0, 16.0]
-    samples = [[2.0], [5.0], [7.0]]
-    symbols = SymbolCache([:x], [:q], :t; timeseries_parameters = Dict(:q => ParameterTimeseriesIndex(1, 1)))
+    samples = [[2.0, 20.0], [5.0, 60.0], [7.0, 70.0]]
+    symbols = SymbolCache(
+        [:x], [:q, :r], :t; timeseries_parameters = Dict(
+            :q => ParameterTimeseriesIndex(1, 1), :r => ParameterTimeseriesIndex(1, 2)
+        )
+    )
     function make_solution(times, sample_times, samples; span = (first(times), last(times)))
         sys = MakieDiscreteFixture(symbols, DiffEqArray(samples, sample_times))
-        prob = ODEProblem(ODEFunction((u, p, t) -> [1.0]; sys), [2.0 + first(span)], span, [2.0])
+        prob = ODEProblem(ODEFunction((u, p, t) -> [1.0]; sys), [2.0 + first(span)], span, [2.0, 20.0])
         return SciMLBase.build_solution(prob, nothing, times, [[2.0 + t] for t in times])
     end
     sol = make_solution(times, times, samples)
-    save_points = [Makie.Point2f(t, only(q)) for (t, q) in zip(times, samples)]
+    save_points = [Makie.Point2f(t, first(sample)) for (t, sample) in zip(times, samples)]
     step_points = Makie.Point2f.([(1, 2), (4, 2), (4, 5), (16, 5), (16, 7)])
 
     @testset "Discrete and empty selections" begin
@@ -55,7 +62,38 @@ end
         @test mixed.plots[1][1][] == Makie.Point2f.([(1, 3), (4, 6), (16, 18)])
         @test mixed.plots[2][1][] == step_points
         @test mixed.plots[3][1][] == save_points
-        @test !isempty(CairoMakie.colorbuffer(fig))
+        if isdefined(@__MODULE__, :CairoMakie)
+            @test !isempty(CairoMakie.colorbuffer(fig))
+        end
+    end
+
+    @testset "Discrete saves without state saves" begin
+        no_state = make_solution(Float64[], times, samples; span = (1.0, 16.0))
+        specs = Makie.convert_arguments(Makie.Lines, no_state; idxs = :q)
+        @test only(specs[1].args) == step_points
+        @test only(specs[2].args) == save_points
+        specs = Makie.convert_arguments(Makie.Scatter, no_state; idxs = :q)
+        @test only(only(specs).args) == save_points
+    end
+
+    @testset "Partial solution frame" begin
+        partial = SciMLBase.solution_new_tslocation(make_solution(times, times[1:1], samples[1:1]), 2)
+        specs = Makie.convert_arguments(Makie.Lines, partial; idxs = [:x, :q])
+        @test only(specs[1].args) == Makie.Point2f.([(1, 3), (4, 6)])
+        @test only(specs[2].args) == Makie.Point2f.([(1, 2), (4, 2)])
+        @test only(specs[3].args) == [Makie.Point2f(1, 2)]
+        partial = SciMLBase.solution_new_tslocation(sol, 2)
+        specs = Makie.convert_arguments(Makie.Lines, partial; idxs = [:x, :q])
+        @test only(specs[3].args) == save_points[1:2]
+    end
+
+    @testset "Same-clock phase scatter uses discrete saves" begin
+        sparse = make_solution(times[[1, 3]], times, samples)
+        points = Makie.Point2f.([(2, 20), (5, 60), (7, 70)])
+        specs = Makie.convert_arguments(Makie.Scatter, sparse; idxs = (:q, :r))
+        @test only(only(specs).args) == points
+        specs = Makie.convert_arguments(Makie.Scatter, sparse; idxs = (:q, :r), plotat = [1.0, 16.0])
+        @test only(only(specs).args) == points[[1, 3]]
     end
 
     @testset "Discrete transforms preserve 3D coordinates" begin
@@ -138,5 +176,7 @@ end
         @test plot.plots[1][1][] == Makie.Point3f.([(1, 3, 4), (4, 6, -2), (16, 18, -26)])
         @test plot.plots[2][1][] == Makie.Point3f.([(1, 3, 3), (4, 6, -3), (16, 18, -27)])
     end
-    @test !isempty(CairoMakie.colorbuffer(fig))
+    if isdefined(@__MODULE__, :CairoMakie)
+        @test !isempty(CairoMakie.colorbuffer(fig))
+    end
 end

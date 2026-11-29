@@ -117,13 +117,19 @@ function Makie.convert_arguments(
     # Separate continuous and discrete variables
     disc_vars = Tuple[]
     cont_vars = Tuple[]
+    use_saved_phase = PT <: Makie.Scatter && plotat === nothing &&
+        (denseplot === false || denseplot isa Makie.Automatic) && plotdensity isa Makie.Automatic
     for var in vars
-        xvar = var[2]
-        if length(var) == 3 && ((xvar isa Integer && iszero(xvar)) || isequal(xvar, SciMLBase.getindepsym_defaultt(sol)))
-            tsidxs = get_all_timeseries_indexes(sol, var[3])
-            if length(tsidxs) == 1 && !(ContinuousTimeseries() in tsidxs)
-                push!(disc_vars, (var..., only(tsidxs)))
-                continue
+        if length(var) == 3
+            func, xvar, yvar = var
+            time_axis = (xvar isa Integer && iszero(xvar)) || isequal(xvar, SciMLBase.getindepsym_defaultt(sol))
+            if time_axis || use_saved_phase
+                tsidxs = get_all_timeseries_indexes(sol, yvar)
+                if length(tsidxs) == 1 && !(ContinuousTimeseries() in tsidxs) &&
+                        (time_axis || get_all_timeseries_indexes(sol, xvar) == tsidxs)
+                    push!(disc_vars, (func, time_axis ? nothing : xvar, yvar, only(tsidxs)))
+                    continue
+                end
             end
         end
         push!(cont_vars, var)
@@ -203,7 +209,7 @@ function Makie.convert_arguments(
     end
 
     # Plot discrete variables as step functions
-    for (func, _, yvar, tsidx) in disc_vars
+    for (func, xvar, yvar, tsidx) in disc_vars
         partition = sol.discretes[tsidx]
         ts = current_time(partition)
         isempty(ts) && continue
@@ -214,26 +220,31 @@ function Makie.convert_arguments(
         else
             last_save < start
         end
-        stop = backwards ? min(last_save, last(sol.t)) : max(last_save, last(sol.t))
-        tstart, tend = firstindex(ts), lastindex(ts)
+        stop = if isempty(sol.t)
+            last_save
+        elseif sol.tslocation != 0
+            sol.t[sol.tslocation]
+        else
+            backwards ? min(last_save, last(sol.t)) : max(last_save, last(sol.t))
+        end
         if tspan !== nothing
             lo, hi = minmax(first(tspan), last(tspan))
             if backwards
                 start, stop = min(hi, start), max(lo, stop)
-                start < stop && continue
             else
                 start, stop = max(lo, start), min(hi, stop)
-                start > stop && continue
             end
-            tstart, tend = _tspan_indices(ts, (start, stop), backwards)
         end
+        (backwards ? start < stop : start > stop) && continue
+        tstart, tend = _tspan_indices(ts, (start, stop), backwards)
         indices = tstart:tend
         saved_times = ts[indices]
         draw_line = PT <: Union{Makie.Lines, Makie.ScatterLines}
         !draw_line && isempty(saved_times) && continue
         values_at = getp(sol, yvar)
         saved_values = values_at(sol, indices)
-        saved_coordinates = map(func, saved_times, saved_values)
+        saved_x = xvar === nothing ? saved_times : getp(sol, xvar)(sol, indices)
+        saved_coordinates = map(func, saved_x, saved_values)
         # The previous save determines the held value at a clipped boundary.
         start_is_held = draw_line && (isempty(saved_times) || start != first(saved_times))
         value = start_is_held ? values_at(sol, tstart - 1) : first(saved_values)
