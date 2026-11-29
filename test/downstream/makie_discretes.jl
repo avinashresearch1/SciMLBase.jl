@@ -52,8 +52,8 @@ end
         @test length(mixed.plots) == 3
         @test mixed.plots[2] isa Makie.Lines
         @test mixed.plots[3] isa Makie.Scatter
-        @test mixed.plots[2].converted[][1] == step_points
-        @test mixed.plots[3].converted[][1] == save_points
+        @test mixed.plots[2][1][] == step_points
+        @test mixed.plots[3][1][] == save_points
         @test !isempty(CairoMakie.colorbuffer(fig))
     end
 
@@ -79,6 +79,10 @@ end
         specs = Makie.convert_arguments(Makie.Lines, backwards; idxs = :q, tspan = (3.0, 5.0))
         @test only(specs[1].args) == Makie.Point2f.([(5, 7), (4, 7), (4, 5), (3, 5)])
         @test only(specs[2].args) == [Makie.Point2f(4, 5)]
+
+        tied_saves = make_solution(reverse(times), [16.0, 16.0], samples[1:2])
+        specs = Makie.convert_arguments(Makie.Lines, tied_saves; idxs = :q, tspan = (5.0, 6.0))
+        @test only(only(specs).args) == Makie.Point2f.([(6, 5), (5, 5)])
     end
 
     @testset "Phase selections use the shared sampler" begin
@@ -98,16 +102,16 @@ end
     @testset "2D" begin
         plot = Makie.scatter!(Makie.Axis(fig[1, 1]), sol; idxs = 2, plot_analytic = true)
         @test length(plot.plots) == 2
-        @test plot.plots[1].converted[][1] == Makie.Point2f.([(1, 4), (4, -2), (16, -26)])
-        @test plot.plots[2].converted[][1] == Makie.Point2f.([(1, 3), (4, -3), (16, -27)])
+        @test plot.plots[1][1][] == Makie.Point2f.([(1, 4), (4, -2), (16, -26)])
+        @test plot.plots[2][1][] == Makie.Point2f.([(1, 3), (4, -3), (16, -27)])
     end
 
     @testset "3D" begin
         scene = Makie.LScene(fig[1, 2]; show_axis = false)
         plot = Makie.scatter!(scene, sol; idxs = (0, 1, 2), plot_analytic = true)
         @test length(plot.plots) == 2
-        @test plot.plots[1].converted[][1] == Makie.Point3f.([(1, 3, 4), (4, 6, -2), (16, 18, -26)])
-        @test plot.plots[2].converted[][1] == Makie.Point3f.([(1, 3, 3), (4, 6, -3), (16, 18, -27)])
+        @test plot.plots[1][1][] == Makie.Point3f.([(1, 3, 4), (4, 6, -2), (16, 18, -26)])
+        @test plot.plots[2][1][] == Makie.Point3f.([(1, 3, 3), (4, 6, -3), (16, 18, -27)])
     end
     @test !isempty(CairoMakie.colorbuffer(fig))
 end

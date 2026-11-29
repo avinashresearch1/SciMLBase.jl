@@ -27,9 +27,9 @@ if isdefined(Makie, :ComputePipeline)
     end
 end
 
-function _tspan_indices(t, tspan)
+function _tspan_indices(t, tspan, backwards = length(t) > 1 && last(t) < first(t))
     lo, hi = minmax(tspan[1], tspan[end])
-    if length(t) > 1 && t[end] < t[1]
+    if backwards
         return searchsortedfirst(t, hi; rev = true), searchsortedlast(t, lo; rev = true)
     else
         return searchsortedfirst(t, lo), searchsortedlast(t, hi)
@@ -209,9 +209,10 @@ function Makie.convert_arguments(
         isempty(ts) && continue
 
         start, stop = first(ts), last(ts)
+        tstart, tend = firstindex(ts), lastindex(ts)
         if tspan !== nothing
             lo, hi = minmax(first(tspan), last(tspan))
-            backwards = length(ts) > 1 ? last(ts) < first(ts) : last(sol.t) < first(sol.t)
+            backwards = start == stop ? last(sol.t) < first(sol.t) : stop < start
             if backwards
                 start, stop = min(hi, start), max(lo, min(stop, last(sol.t)))
                 start < stop && continue
@@ -219,8 +220,8 @@ function Makie.convert_arguments(
                 start, stop = max(lo, start), min(hi, max(stop, last(sol.t)))
                 start > stop && continue
             end
+            tstart, tend = _tspan_indices(ts, (start, stop), backwards)
         end
-        tstart, tend = _tspan_indices(ts, (start, stop))
         indices = tstart:tend
         saved_times = ts[indices]
         values_at = getp(sol, yvar)
