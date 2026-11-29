@@ -34,6 +34,83 @@ end
     nlprob = NonlinearProblem(prob)
 end
 
+@testset "Steady-state conversion preserves the parameter Jacobian" begin
+    state_gain(t) = t == Inf ? 1.0 : 3.0
+    parameter_gain(t) = t == Inf ? 1.0 : 2.0
+    field(u, p, t) = state_gain(t) .* u .- parameter_gain(t) .* p
+    field!(du, u, p, t) = (du .= field(u, p, t))
+    analytic(u, p, t) = (parameter_gain(t) / state_gain(t)) .* p
+    jac(u, p, t) = [state_gain(t);;]
+    jac!(J, u, p, t) = (J[1, 1] = state_gain(t); J)
+    paramjac(u, p, t = 0.0) = [-parameter_gain(t);;]
+    paramjac!(J, u, p, t) = (J[1, 1] = -parameter_gain(t); J)
+    u0 = [2.0]
+    p = [2.0]
+    tspan = (0.0, 1.0)
+
+    f = ODEFunction{false}(field; analytic, jac, paramjac)
+    f_inplace = ODEFunction{true}(field!; analytic, jac = jac!, paramjac = paramjac!)
+    f_without_callbacks = ODEFunction{false}(field)
+    f_inplace_without_callbacks = ODEFunction{true}(field!)
+    rebuild = NonlinearFunction{false, SciMLBase.FullSpecialize}
+
+    for (path, convert) in (
+            ("direct", f -> NonlinearProblem(f, u0, p)),
+            ("wrapped", f -> NonlinearProblem(ODEProblem(f, u0, tspan, p))),
+        )
+        @testset "$path" begin
+            nl = convert(f).f
+            @test nl(u0, p) == [0.0]
+            @test nl([3.0], p) == [1.0]
+            @test nl.analytic(u0, p) == [2.0]
+            @test nl.jac(u0, p) == [1.0;;]
+            @test nl.paramjac(u0, p) == [-1.0;;]
+            @test ODEFunction(nl).paramjac(u0, p, first(tspan)) == [-1.0;;]
+
+            rebuilt = rebuild(nl)
+            @test rebuilt(u0, p) == [0.0]
+            @test rebuilt.analytic(u0, p) == [2.0]
+            @test rebuilt.jac(u0, p) == [1.0;;]
+            @test rebuilt.paramjac(u0, p) == [-1.0;;]
+
+            nl_inplace = convert(f_inplace).f
+            du = similar(u0)
+            nl_inplace(du, u0, p)
+            @test du == [0.0]
+            @test nl_inplace.analytic(u0, p) == [2.0]
+            J = zeros(1, 1)
+            @test nl_inplace.jac(J, u0, p) === nothing
+            @test J == [1.0;;]
+            J .= 0.0
+            @test nl_inplace.paramjac(J, u0, p) === J
+            @test J == [-1.0;;]
+            J .= 0.0
+            @test ODEFunction(nl_inplace).paramjac(J, u0, p, first(tspan)) === J
+            @test J == [-1.0;;]
+
+            nl_without_callbacks = convert(f_without_callbacks).f
+            @test nl_without_callbacks(u0, p) == [0.0]
+            @test nl_without_callbacks.analytic === nothing
+            @test !SciMLBase.has_jac(nl_without_callbacks)
+            @test !SciMLBase.has_paramjac(nl_without_callbacks)
+            @test !SciMLBase.has_paramjac(ODEFunction(nl_without_callbacks))
+
+            rebuilt_without_callbacks = rebuild(nl_without_callbacks)
+            @test rebuilt_without_callbacks.analytic === nothing
+            @test rebuilt_without_callbacks.jac === nothing
+            @test rebuilt_without_callbacks.paramjac === nothing
+
+            nl_inplace_without_callbacks = convert(f_inplace_without_callbacks).f
+            nl_inplace_without_callbacks(du, [3.0], p)
+            @test du == [1.0]
+            @test nl_inplace_without_callbacks.analytic === nothing
+            @test !SciMLBase.has_jac(nl_inplace_without_callbacks)
+            @test !SciMLBase.has_paramjac(nl_inplace_without_callbacks)
+            @test !SciMLBase.has_paramjac(ODEFunction(nl_inplace_without_callbacks))
+        end
+    end
+end
+
 @testset "Convert ODEProblem with kwargs to NonlinearProblem" begin
     function lorenz!(du, u, p, t)
         du[1] = p[1] * (u[2] - u[1])
